@@ -8,6 +8,7 @@ from aiogram.enums import ChatType
 from aiogram.types import ChatPermissions, Message
 
 from ..core import groups, keys, patterns, usage, watchlist
+from ..core.config import GEMINI_MODEL
 from ..core.prompts import SPAM_SYSTEM_INSTRUCTION
 from ..core.ratelimit import RateLimiter
 from ..db.session import SessionLocal
@@ -25,8 +26,6 @@ except Exception as _e:
     logging.warning(f"google-genai unavailable — AI moderation DISABLED: {_e}")
 
 router = Router()
-
-GEMINI_MODEL = "gemini-2.5-flash"
 
 _client_cache: dict = {}  # sha256(key) -> genai.Client
 
@@ -76,7 +75,8 @@ def _gemini_classify(text: str, client, group_id=None) -> str | None:
             config={
                 "system_instruction": SPAM_SYSTEM_INSTRUCTION,
                 "response_mime_type": "application/json",
-                "thinking_config": {"thinking_budget": 0},  # ~2x faster, no accuracy loss (benchmarked)
+                # No thinking_config: thinking_budget=0 is rejected by Gemini 3.x
+                # (INVALID_ARGUMENT); default dynamic thinking works on every model.
             },
         )
         _record_usage(response, group_id)
@@ -312,8 +312,8 @@ async def handle_spam_detection(message: Message) -> None:
         if len(_profile_checked) > _PROFILE_CHECK_CAP:
             _profile_checked.clear()
         _profile_checked.add(pkey)
-        from .profile_checker import check_profile, is_severe  # lazy: avoids a cycle
-        preason = await check_profile(message.bot, message.from_user, message.chat.id)
+        from .profile_checker import scan_profile, is_severe, alert_suspicious  # lazy: avoids a cycle
+        preason, review = await scan_profile(message.bot, message.from_user, message.chat.id)
         if preason:
             await _delete_message_safe(message)
             severe = is_severe(preason)
@@ -322,6 +322,9 @@ async def handle_spam_detection(message: Message) -> None:
                              is_permanent=severe, ban=severe)
             await notify_admins(message.bot, message, preason, "bot" if severe else "human")
             return  # severe -> banned; soft -> muted pending review
+        if review:  # revealing-but-not-explicit photo -> alert admins, no action taken
+            await alert_suspicious(message.bot, message.chat.id, message.from_user,
+                                   review, message.chat.title)
 
     reason = classify_spam(text, key=(message.chat.id, message.from_user.id),
                            group_id=message.chat.id)

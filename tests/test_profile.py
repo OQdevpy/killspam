@@ -29,14 +29,28 @@ class _FakeBot:
     async def download_file(self, path): return _Buf(path.encode())
 
 
+# Legacy True/False/None verdicts map onto the richer assess() results.
+_ASSESS = {True: "explicit", False: "clean", None: "suspicious"}
+
+
 def _check(n, verdict_for):
     """Run check_profile with `n` photos; nsfw verdict picked by `verdict_for(bytes)`."""
-    orig = nsfw.check
-    nsfw.check = verdict_for
+    orig = nsfw.assess
+    nsfw.assess = lambda b: _ASSESS[verdict_for(b)]
     try:
         return asyncio.run(pc.check_profile(_FakeBot(n), SimpleNamespace(id=1)))
     finally:
-        nsfw.check = orig
+        nsfw.assess = orig
+
+
+def _scan(n, verdict_for):
+    """Run scan_profile -> (block_reason, review_reason)."""
+    orig = nsfw.assess
+    nsfw.assess = lambda b: _ASSESS[verdict_for(b)]
+    try:
+        return asyncio.run(pc.scan_profile(_FakeBot(n), SimpleNamespace(id=1)))
+    finally:
+        nsfw.assess = orig
 
 
 def test_explicit_later_photo_is_caught():
@@ -50,8 +64,33 @@ def test_all_clean_photos_pass():
 
 
 def test_ambiguous_photo_takes_no_action():
-    # An uncertain (None) verdict must NOT flag — we only act on clearly explicit.
+    # An uncertain (None) verdict must NOT block — we only auto-act on clearly explicit.
     assert _check(3, lambda b: None if b == b"pic1" else False) is None
+
+
+# --- Suspicious (revealing-but-not-explicit) photos -> review, never a block ----
+
+def test_scan_flags_suspicious_for_review_without_blocking():
+    block, review = _scan(3, lambda b: None if b == b"pic1" else False)
+    assert block is None
+    assert review == pc._SUSPICIOUS_PHOTO.format(2)
+
+
+def test_scan_block_takes_priority_over_review():
+    # pic0 suspicious, pic1 explicit -> the explicit block wins, review is dropped.
+    def verdict(b):
+        if b == b"pic0":
+            return None      # suspicious
+        if b == b"pic1":
+            return True      # explicit
+        return False
+    block, review = _scan(3, verdict)
+    assert block == "profile photo #2 flagged explicit (NudeNet)"
+    assert review is None
+
+
+def test_scan_all_clean_returns_no_signals():
+    assert _scan(2, lambda b: False) == (None, None)
 
 
 # --- Bio detection: the "clean message, payload in bio" escape tactic ---------

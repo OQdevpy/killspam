@@ -1,0 +1,43 @@
+# Local / self-hosted deploy: Postgres + the bot in one command.
+#   cp .env.example .env   # then fill BOT_TOKEN, ADMIN_TELEGRAM_IDS, secrets
+#   docker compose up -d --build
+#
+# DATABASE_URL is fixed to the internal "db" service below, so you do NOT need to
+# set it in .env (any value there is overridden here).
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-spam}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-spam}
+      POSTGRES_DB: ${POSTGRES_DB:-spam_bot_db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-spam} -d ${POSTGRES_DB:-spam_bot_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # sslmode=disable: the compose network is private, no TLS on the db container.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-spam}:${POSTGRES_PASSWORD:-spam}@db:5432/${POSTGRES_DB:-spam_bot_db}?sslmode=disable
+      BOT_TOKEN: ${BOT_TOKEN}
+      ADMIN_TELEGRAM_IDS: ${ADMIN_TELEGRAM_IDS}
+      KEY_ENCRYPTION_SECRET: ${KEY_ENCRYPTION_SECRET}
+      ADMIN_PANEL_PASSWORD: ${ADMIN_PANEL_PASSWORD}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-latest}
+      BASE_URL: ${BASE_URL}
+      PORT: 8080
+    ports:
+      - "${PORT:-8080}:8080"
+
+volumes:
+  pgdata:

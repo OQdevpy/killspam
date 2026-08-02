@@ -23,10 +23,11 @@ def validate_gemini_key(key: str) -> bool:
         logging.warning("validate_gemini_key: google-genai unavailable — rejecting key")
         return False
     try:
+        from .core.config import GEMINI_MODEL
         client = genai.Client(api_key=key)
-        client.models.generate_content(
-            model="gemini-2.5-flash", contents="ping",
-            config={"thinking_config": {"thinking_budget": 0}})
+        # Bare ping (no thinking_config: Gemini 3.x rejects thinking_budget=0);
+        # a successful call confirms the key authenticates against the model.
+        client.models.generate_content(model=GEMINI_MODEL, contents="ping")
         return True
     except Exception as e:
         # Never log the exception body — it can echo the key. Log only the type.
@@ -113,4 +114,6 @@ def build_app() -> web.Application:
         web.post("/key", post_key),
         web.get("/health", health),
     ])
+    from .admin import add_admin_routes  # local import avoids an import cycle
+    add_admin_routes(app)
     return app

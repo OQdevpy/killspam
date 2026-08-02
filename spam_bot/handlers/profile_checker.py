@@ -57,30 +57,60 @@ async def check_bio(bot, user_id, group_id=None) -> str | None:
     return None
 
 
-async def check_profile(bot, user, group_id=None) -> str | None:
+_SUSPICIOUS_PHOTO = ("profile photo #{} looks revealing but not explicit "
+                     "(NudeNet) — review, no auto-action")
+
+
+async def scan_profile(bot, user, group_id=None) -> tuple[str | None, str | None]:
+    """Full profile scan. Returns (block_reason, review_reason):
+      block_reason  -> ACT (ban/mute): a bio hard-hit or a clearly-explicit photo.
+      review_reason -> a revealing-but-covered / ambiguous photo: ALERT admins and
+                       take NO automatic action (blocking on these muted legit users).
+    At most one is set; a block always takes priority over a review."""
     reason = await check_bio(bot, user.id, group_id)
     if reason:
-        return reason
+        return reason, None
 
     try:
         photos = await bot.get_user_profile_photos(user.id, limit=_MAX_PROFILE_PHOTOS)
     except Exception as e:
         logging.warning(f"Couldn't fetch profile photos for {user.id}: {e}")
-        return None
+        return None, None
 
+    review = None
     for i, sizes in enumerate(photos.photos):  # one entry per photo; [-1] = largest size
         try:
             f = await bot.get_file(sizes[-1].file_id)
             buf = await bot.download_file(f.file_path)
-            verdict = nsfw.check(buf.read())
+            verdict = nsfw.assess(buf.read())
         except Exception as e:
             logging.warning(f"Profile photo #{i + 1} check failed for {user.id}: {e}")
             continue  # one bad photo shouldn't skip the rest
-        if verdict is True:
-            return f"profile photo #{i + 1} flagged explicit (NudeNet)"
-        # Ambiguous (None) or clean (False) -> NO action. We only act on a clearly
-        # explicit verdict; blocking on uncertain photos muted legit users.
-    return None
+        if verdict == "explicit":
+            return f"profile photo #{i + 1} flagged explicit (NudeNet)", None
+        if verdict == "suspicious" and review is None:
+            review = _SUSPICIOUS_PHOTO.format(i + 1)  # keep scanning for a hard hit
+    return None, review
+
+
+async def check_profile(bot, user, group_id=None) -> str | None:
+    """Block reason only (bio + clearly-explicit photo). Suggestive photos surface
+    separately via scan_profile; callers that only auto-act keep using this."""
+    reason, _ = await scan_profile(bot, user, group_id)
+    return reason
+
+
+async def alert_suspicious(bot, chat_id: int, user, review_reason: str, chat_title=None) -> None:
+    """A revealing-but-not-explicit profile: DM the group's admins to decide. We
+    take NO action (no mute/ban) — the Ban button lets them act if they agree."""
+    await notify_group(bot, chat_id, (
+        f"🕵️ Shubhali profil rasmi (avtomatik chora ko'rilmadi)\n"
+        f"👤 {user.full_name} (@{user.username or 'none'})\n"
+        f"🆔 {user.id}\n"
+        f"💬 {chat_title or chat_id}\n"
+        f"📝 {review_reason}\n"
+        f"Ko'rib chiqing — kerak bo'lsa Ban bosing."
+    ), reply_markup=action_keyboard(chat_id, user.id))
 
 
 @router.message(F.new_chat_members)
@@ -97,8 +127,11 @@ async def on_join(message: Message) -> None:
     for user in message.new_chat_members:
         if user.is_bot:
             continue
-        reason = await check_profile(message.bot, user, message.chat.id)
+        reason, review = await scan_profile(message.bot, user, message.chat.id)
         if not reason:
+            if review:  # revealing-but-not-explicit -> alert admins, no auto-action
+                await alert_suspicious(message.bot, message.chat.id, user, review,
+                                       message.chat.title)
             continue
         severe = is_severe(reason)
         await block_user(message.bot, message.chat.id, user.id, reason,
@@ -134,9 +167,13 @@ async def on_join_request(req: ChatJoinRequest) -> None:
     if not groups.is_allowed(req.chat.id):
         await req.approve()  # not a protected group — don't gate, just let them in
         return
-    reason = await check_profile(req.bot, req.from_user, req.chat.id)
+    reason, review = await scan_profile(req.bot, req.from_user, req.chat.id)
     if not reason:
+        # Suggestive-but-not-explicit: let them IN (don't block legit users) but
+        # flag for admin review.
         await req.approve()
+        if review:
+            await alert_suspicious(req.bot, req.chat.id, req.from_user, review, req.chat.title)
         return
     await req.decline()
     u = req.from_user

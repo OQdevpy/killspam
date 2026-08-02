@@ -38,7 +38,7 @@ def _setup(monkeypatch, reason, captured):
         return False
 
     async def _profile(bot_, user, gid):
-        return reason
+        return reason, None   # scan_profile -> (block_reason, review_reason)
 
     async def _block(*a, **k):
         captured.update(k)
@@ -47,7 +47,7 @@ def _setup(monkeypatch, reason, captured):
         return None
 
     monkeypatch.setattr(sd, "_sender_is_admin", _not_admin)
-    monkeypatch.setattr(profile_checker, "check_profile", _profile)
+    monkeypatch.setattr(profile_checker, "scan_profile", _profile)
     monkeypatch.setattr(sd, "block_user", _block)
     monkeypatch.setattr(sd, "notify_admins", _noop)
 

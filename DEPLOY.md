@@ -1,9 +1,63 @@
-# Deploy (Railway)
+# Deploy
 
-The bot runs as a **web** process: one process that long-polls Telegram AND
-serves the key-entry endpoint (`/key`, `/health`) on `$PORT`. Railway runs the
-`Procfile` `web:` process, which creates/migrates tables then starts polling +
-the web server. Railway assigns it a public domain — set that as `BASE_URL`.
+The bot runs as **one process** that long-polls Telegram AND serves the web
+endpoints (`/key`, `/admin`, `/health`) on `$PORT`. Two supported ways to run it:
+[Docker / docker compose](#deploy-docker) (self-host) or [Railway](#deploy-railway).
+
+<a id="deploy-docker"></a>
+## Deploy (Docker)
+
+Self-host with the bundled Postgres — no external DB needed.
+
+1. Copy the env file and fill it in:
+   ```bash
+   cp .env.example .env
+   # Generate the two secrets:
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"  # KEY_ENCRYPTION_SECRET
+   # Then edit .env: BOT_TOKEN, ADMIN_TELEGRAM_IDS, KEY_ENCRYPTION_SECRET,
+   # ADMIN_PANEL_PASSWORD, and (for /setkey links) BASE_URL.
+   ```
+   `DATABASE_URL` is set automatically to the internal `db` service — leave it.
+2. Build and start:
+   ```bash
+   docker compose up -d --build
+   ```
+   `db` (Postgres 16) starts first; the bot waits for it to be healthy, then
+   `docker-entrypoint.sh` migrates the schema and starts polling + the web server.
+3. Verify + follow logs:
+   ```bash
+   curl -s localhost:8080/health          # {"status":"ok","version":"..."}
+   docker compose logs -f bot
+   ```
+4. Update / stop:
+   ```bash
+   docker compose pull && docker compose up -d --build   # redeploy
+   docker compose down                                   # stop (keeps the pgdata volume)
+   ```
+
+Notes:
+- Data lives in the named `pgdata` volume — it survives `down`/`up`. `down -v` deletes it.
+- The image runs as a non-root user and has a `/health` HEALTHCHECK.
+- To publish the web endpoints externally (so `/setkey` links and `/admin` work
+  from the internet), put a TLS reverse proxy (Caddy/Nginx/Cloudflare Tunnel) in
+  front of port `8080` and set `BASE_URL` to that public HTTPS URL.
+
+<a id="deploy-admin"></a>
+## Admin panel (`/admin`)
+
+Set `ADMIN_PANEL_PASSWORD` to enable a web panel at `/admin`. Log in with that
+password to **view, change, remove, or add each group's Gemini key** without
+touching Telegram. Keys are validated against Gemini before saving and stored
+encrypted at rest; full keys are never shown (only a `••••last4` fingerprint).
+Leave the variable blank to disable the panel entirely (returns 404). Always
+serve `/admin` over HTTPS.
+
+<a id="deploy-railway"></a>
+## Deploy (Railway)
+
+Railway runs the `Procfile` `web:` process, which creates/migrates tables then
+starts polling + the web server. Railway assigns it a public domain — set that as
+`BASE_URL`.
 
 ## First deploy
 

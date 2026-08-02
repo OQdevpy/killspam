@@ -40,3 +40,46 @@ def get_key(group_id):
 
 def has_key(group_id) -> bool:
     return get_key(group_id) is not None
+
+
+def delete_key(group_id) -> bool:
+    """Remove a group's stored key (admin panel). Returns True if a key was cleared,
+    False if the group had none. The GroupConfig row is kept (cheap, preserves
+    key_set_by/at history); only the ciphertext is nulled."""
+    if group_id is None:
+        return False
+    from ..db.session import SessionLocal
+    from ..db.models import GroupConfig
+    with SessionLocal() as db:
+        row = db.get(GroupConfig, group_id)
+        if not row or not row.gemini_key_encrypted:
+            return False
+        row.gemini_key_encrypted = None
+        row.key_set_by = None
+        row.key_set_at = None
+        db.commit()
+    return True
+
+
+def masked(group_id) -> str | None:
+    """A safe-to-display fingerprint of the stored key (last 4 chars), or None when
+    there is no key. Never returns the full secret."""
+    plain = get_key(group_id)
+    if not plain:
+        return None
+    tail = plain[-4:] if len(plain) >= 4 else plain
+    return "••••" + tail
+
+
+def list_configs() -> list[dict]:
+    """Every group that has (or ever had) a key row, newest key first, for the admin
+    panel. Each entry: chat_id, has_key, key_set_by, key_set_at."""
+    from ..db.session import SessionLocal
+    from ..db.models import GroupConfig
+    with SessionLocal() as db:
+        rows = db.query(GroupConfig).all()
+        return [
+            {"chat_id": r.chat_id, "has_key": bool(r.gemini_key_encrypted),
+             "key_set_by": r.key_set_by, "key_set_at": r.key_set_at}
+            for r in rows
+        ]
